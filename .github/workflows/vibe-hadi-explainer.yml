@@ -53,6 +53,15 @@ jobs:
               return type === 'Bot' || /\[bot\]$/.test(login);
             }
 
+            function summarizeAgentComment(comment) {
+              const text = (comment.body || '').toLowerCase();
+              if (/credit|billing|upgrade|free plan|exhausted|trial|payment|balance|subscription/.test(text)) return 'في مشكلة بالرصيد أو خطة المراجعة، فالو كيل ما قدر يراجع.';
+              if (/couldn't review|could not review|review failed|could not complete|review error|failed chunks/.test(text)) return 'الو كيل ما قدر يراجع الـPR بسبب خطأ بالمراجعة.';
+              if (/approved|looks good|safe to merge|lgtm|no findings/.test(text)) return 'الو كيل وافق على الـPR أو شافو سليم للدمج.';
+              if (/requested changes|changes requested|needs changes|please change/.test(text)) return 'الو كيل طلب تعديلات قبل الدمج.';
+              return excerpt(comment.body, 180);
+            }
+
             function primaryType(title, body, files) {
               const clean = (title || '').replace(/^[^\p{L}\p{N}]+/u, '').toLowerCase();
               const docOnly = files.length > 0 && files.every(f => /(^|\/)(docs?|documentation)(\/|$)/i.test(f.filename) || /\.(md|mdx|rst|txt)$/i.test(f.filename));
@@ -102,7 +111,7 @@ jobs:
                 lines.push('- لسا ما في تعليقات وكلاء.');
               } else {
                 for (const comment of agentComments.slice(-5)) {
-                  lines.push(`- **${comment.user.login}:** ${excerpt(comment.body)}`);
+                  lines.push(`- **${comment.user.login}:** ${summarizeAgentComment(comment)}`);
                 }
               }
               return lines.join('\n');
