@@ -1,0 +1,140 @@
+name: Vibe Hadi PR explainer
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  explain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain PR for Hadi and track agent comments
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const MARKER = '<!-- hadi-pr-explainer -->';
+
+            const explanations = {
+              bug: 'هاد إصلاح لخطأ: الشيء مو بيشتغل صح، وهالـPR بيصلحه.',
+              enhancement: 'هاد ميزة جديدة أو تحسين: بيضيف قدرة للبرنامج أو بيحسّن شي موجود.',
+              documentation: 'هاد توثيق: بيشرح طريقة العمل، مو تغيير برمجة مباشرة.',
+              workflow: 'هاد تغيير في قواعد العمل أو طريقة تشغيل الوكلاء، مو برمجة مباشرة.',
+              test: 'هاد اختبارات: بيتأكد إنو الشيء شغال صح.',
+              ci: 'هاد بناء أو نشر: بيغير طريقة البناء أو النشر.',
+              chore: 'هاد صيانة: تعديلات عامة ما بتغير سلوك البرنامج بشكل مباشر.'
+            };
+
+            function excerpt(text, max = 260) {
+              return (text || '')
+                .replace(/<!--[\s\S]*?-->/g, '')
+                .replace(/<[^>]+>/g, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, max);
+            }
+
+            function isAgentComment(comment) {
+              const login = comment.user && comment.user.login;
+              const type = comment.user && comment.user.type;
+              if (!login || login === 'github-actions[bot]') return false;
+              if ((comment.body || '').includes(MARKER)) return false;
+              return type === 'Bot' || /\[bot\]$/.test(login);
+            }
+
+            function primaryType(title, body, files) {
+              const clean = (title || '').replace(/^[^\p{L}\p{N}]+/u, '').toLowerCase();
+              const docOnly = files.length > 0 && files.every(f => /(^|\/)(docs?|documentation)(\/|$)/i.test(f.filename) || /\.(md|mdx|rst|txt)$/i.test(f.filename));
+              const testOnly = files.length > 0 && files.every(f => /(^|\/)(tests?|__tests__|spec)(\/|$)/i.test(f.filename) || /\.(test|spec)\.[^.]+$/i.test(f.filename));
+              const ciOnly = files.length > 0 && files.every(f => f.filename.startsWith('.github/workflows/') || /(^|\/)(docker-compose|compose)\.ya?ml$/i.test(f.filename) || /(^|\/)Dockerfile$/i.test(f.filename));
+              if (testOnly) return 'test';
+              if (ciOnly) return 'ci';
+              if (docOnly) return 'documentation';
+              if (/^fix(\([^)]*\))?:/.test(clean) || /^fix\b/.test(clean) || /\bfix\b/.test(clean) || /\bbug\b/.test(clean)) return 'bug';
+              if (/^feat(\([^)]*\))?:/.test(clean) || /^feat\b/.test(clean) || /^feature\b/.test(clean)) return 'enhancement';
+              if (/^docs(\([^)]*\))?:/.test(clean) || /^docs\b/.test(clean) || /^documentation\b/.test(clean)) return 'documentation';
+              if (/^test(\([^)]*\))?:/.test(clean) || /^tests?\b/.test(clean)) return 'test';
+              if (/^ci(\([^)]*\))?:/.test(clean) || /^ci\b/.test(clean)) return 'ci';
+              if (/^(chore|refactor|build|deps)(\([^)]*\))?:/.test(clean) || /^(chore|refactor|build|deps)\b/.test(clean)) return 'chore';
+              if (/(توثيق|دليل|تصميم|قالب|تدقيق|runbook|قواعد عمل)/i.test(title)) return 'documentation';
+              if (/(اختبار|اختبارات|golden)/i.test(title)) return 'test';
+              if (/(إصلاح|تصليح|خطأ|خلل|فشل)/.test(title)) return 'bug';
+              return 'enhancement';
+            }
+
+            function buildComment(pr, files, agentComments) {
+              let type = primaryType(pr.title, pr.body, files);
+              const workflowText = `${pr.title || ''}\n${pr.body || ''}\n${files.map(f => f.filename).join('\n')}`;
+              if (type === 'documentation' && /قواعد عمل|سير العمل|إطار تشغيل|التنضيف بعد كل جلسة|\b(workflow|worktree|linear|session|cleanup|rules|agents-md)\b/i.test(workflowText)) type = 'workflow';
+
+              const fileList = files.slice(0, 8).map(f => '`' + f.filename + '`').join('، ');
+              const more = files.length > 8 ? ` (+${files.length - 8} ملف)` : '';
+              const lines = [
+                MARKER,
+                '### شرح لهادي',
+                '',
+                explanations[type],
+                '',
+                `**عنوان الـPR:** ${pr.title}`,
+                `**عدد الملفات المتغيرة:** ${files.length}`
+              ];
+
+              const arabicLine = (pr.body || '')
+                .split('\n')
+                .map(line => line.trim())
+                .find(line => /[\u0600-\u06FF]/.test(line) && line.length > 20 && !line.startsWith('<!--'));
+              if (arabicLine) lines.push(`**ملخص من وصف الـPR:** ${excerpt(arabicLine, 400)}`);
+              if (fileList) lines.push(`**الملفات:** ${fileList}${more}`);
+
+              lines.push('', '**تعليقات الوكلاء:**');
+              if (agentComments.length === 0) {
+                lines.push('- لسا ما في تعليقات وكلاء.');
+              } else {
+                for (const comment of agentComments.slice(-5)) {
+                  lines.push(`- **${comment.user.login}:** ${excerpt(comment.body)}`);
+                }
+              }
+              return lines.join('\n');
+            }
+
+            async function upsertExplainer(prNumber) {
+              const pr = (await github.rest.pulls.get({ owner, repo, pull_number: prNumber })).data;
+              const [files, comments] = await Promise.all([
+                github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: prNumber, per_page: 100 }),
+                github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: prNumber, per_page: 100 })
+              ]);
+              const agentComments = comments.filter(isAgentComment).slice(-5);
+              const body = buildComment(pr, files, agentComments);
+              const existing = comments.find(comment => comment.user && comment.user.login === 'github-actions[bot]' && (comment.body || '').includes(MARKER));
+
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+              }
+            }
+
+            if (context.eventName === 'pull_request_target') {
+              await upsertExplainer(context.payload.pull_request.number);
+            } else if (context.eventName === 'issue_comment') {
+              const issue = context.payload.issue;
+              const comment = context.payload.comment;
+              if (!issue.pull_request || !isAgentComment(comment)) return;
+              await upsertExplainer(issue.number);
+            } else {
+              const prs = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+              for (const pr of prs) {
+                await upsertExplainer(pr.number);
+              }
+            }
