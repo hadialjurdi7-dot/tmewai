@@ -1,0 +1,105 @@
+name: Vibe auto-label
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  auto-label:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label pull requests
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            const meta = {
+              bug: ['d73a4a', 'إصلاح خلل أو خطأ'],
+              enhancement: ['0969da', 'ميزة جديدة أو تحسين'],
+              documentation: ['0075ca', 'توثيق أو دليل'],
+              workflow: ['8250df', 'قواعد عمل وإطار تشغيل الوكلاء'],
+              test: ['0e7490', 'اختبارات وتحقق'],
+              ci: ['6e7781', 'بناء تلقائي أو نشر'],
+              chore: ['6e7781', 'صيانة وتعديلات عامة']
+            };
+
+            function computeLabels(title, body, files) {
+              const cleanTitle = (title || '').replace(/^[^\p{L}\p{N}]+/u, '').toLowerCase();
+              const text = `${title || ''}\n${body || ''}`.toLowerCase();
+              const paths = files.map(f => f.filename);
+              const lowerPaths = paths.join('\n').toLowerCase();
+              const docFile = f => /(^|\/)(docs?|documentation)(\/|$)/i.test(f) || /\.(md|mdx|rst|txt)$/i.test(f);
+              const testFile = f => /(^|\/)(tests?|__tests__|spec)(\/|$)/i.test(f) || /\.(test|spec)\.[^.]+$/i.test(f) || /(^|\/)test_[^\/]+\.py$/i.test(f) || /(^|\/)[^\/]+_test\.py$/i.test(f);
+              const ciFile = f => f.startsWith('.github/workflows/') || /(^|\/)(docker-compose|compose)\.ya?ml$/i.test(f) || /(^|\/)Dockerfile$/i.test(f);
+              const only = pred => files.length > 0 && files.every(f => pred(f.filename));
+              const labels = new Set();
+              const workflowKeywords = /\b(workflow|worktree|linear|session|cleanup|rules|agents-md)\b/i;
+              const addDoc = () => {
+                labels.add('documentation');
+                if (workflowKeywords.test(text) || /قواعد عمل|سير العمل|إطار تشغيل|التنضيف بعد كل جلسة/.test(title) || /docs\/agents-md\//.test(lowerPaths)) labels.add('workflow');
+              };
+
+              if (only(testFile)) labels.add('test');
+              else if (only(ciFile)) labels.add('ci');
+              else if (only(docFile)) addDoc();
+              else if (/^fix(\([^)]*\))?:/.test(cleanTitle) || /^fix\b/.test(cleanTitle) || /\bfix\b/.test(cleanTitle) || /\bbug\b/.test(cleanTitle)) labels.add('bug');
+              else if (/^feat(\([^)]*\))?:/.test(cleanTitle) || /^feat\b/.test(cleanTitle) || /^feature\b/.test(cleanTitle)) labels.add('enhancement');
+              else if (/^docs(\([^)]*\))?:/.test(cleanTitle) || /^docs\b/.test(cleanTitle) || /^documentation\b/.test(cleanTitle)) addDoc();
+              else if (/^test(\([^)]*\))?:/.test(cleanTitle) || /^tests?\b/.test(cleanTitle)) labels.add('test');
+              else if (/^ci(\([^)]*\))?:/.test(cleanTitle) || /^ci\b/.test(cleanTitle)) labels.add('ci');
+              else if (/^(chore|refactor|build|deps)(\([^)]*\))?:/.test(cleanTitle) || /^(chore|refactor|build|deps)\b/.test(cleanTitle)) labels.add('chore');
+              else if (/(توثيق|دليل|تصميم|قالب|تدقيق|runbook|قواعد عمل)/i.test(title) || /\b(guide|documentation|runbook|readme)\b/i.test(title)) addDoc();
+              else if (/(اختبار|اختبارات|golden)/i.test(title)) labels.add('test');
+              else if (/(إصلاح|تصليح|خطأ|خلل|فشل)/.test(title)) labels.add('bug');
+              else labels.add('enhancement');
+
+              return [...labels];
+            }
+
+            async function ensureLabel(label) {
+              const [color, description] = meta[label] || ['ededed', ''];
+              try {
+                const { data: existing } = await github.rest.issues.getLabel({ owner, repo, name: label });
+                if (!existing.description && meta[label]) {
+                  await github.rest.issues.updateLabel({ owner, repo, name: label, color, description });
+                }
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                await github.rest.issues.createLabel({ owner, repo, name: label, color, description });
+              }
+            }
+
+            async function applyLabels(prNumber, labels) {
+              for (const label of labels) await ensureLabel(label);
+              await github.rest.issues.addLabels({ owner, repo, issue_number: prNumber, labels });
+            }
+
+            if (context.eventName === 'pull_request_target') {
+              const pr = context.payload.pull_request;
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner, repo, pull_number: pr.number, per_page: 100
+              });
+              const labels = computeLabels(pr.title, pr.body, files);
+              await applyLabels(pr.number, labels);
+            } else {
+              const prs = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', per_page: 100
+              });
+              for (const pr of prs) {
+                const files = await github.paginate(github.rest.pulls.listFiles, {
+                  owner, repo, pull_number: pr.number, per_page: 100
+                });
+                const labels = computeLabels(pr.title, pr.body, files);
+                await applyLabels(pr.number, labels);
+              }
+            }
